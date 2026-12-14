@@ -4,6 +4,9 @@ import java.util.Optional;
 
 import io.mosip.kernel.keymanagerservice.dto.AllCertificatesDataResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.CSRGenerateRequestDto;
+import io.mosip.kernel.keymanagerservice.dto.IACACrlResponseDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyRequestDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.KeyPairGenerateRequestDto;
 import io.mosip.kernel.keymanagerservice.dto.KeyPairGenerateResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.PublicKeyResponse;
@@ -57,6 +60,31 @@ public interface KeymanagerService {
 	 * @return {@link KeyPairGenerateResponseDto} instance
 	 */
 	public KeyPairGenerateResponseDto generateMasterKey(String objectType, KeyPairGenerateRequestDto request);
+
+	/**
+	 * Generates an ISO/IEC 18013-5 authority key: the IACA root (IACA_ROOT) or a
+	 * Document Signer key (CERTIFY_ISO_MDL) signed by the IACA root.
+	 *
+	 * @param objectType response object type (CSR or CERTIFICATE)
+	 * @param request    {@link KeyPairGenerateRequestDto} request
+	 * @return {@link KeyPairGenerateResponseDto} instance
+	 */
+	public KeyPairGenerateResponseDto generateIACAKey(String objectType, KeyPairGenerateRequestDto request);
+
+	/**
+	 * Revokes the current IACA root or Document Signer key, optionally generating a new one.
+	 *
+	 * @param request {@link RevokeIACAKeyRequestDto} request
+	 * @return {@link RevokeIACAKeyResponseDto} instance
+	 */
+	public RevokeIACAKeyResponseDto revokeIACAKey(RevokeIACAKeyRequestDto request);
+
+	/**
+	 * Returns the CRL signed by the active IACA root key.
+	 *
+	 * @return {@link IACACrlResponseDto} instance
+	 */
+	public IACACrlResponseDto getIACACrl();
 
 	/**
 	 * Function to get certificate for the provided appId & refId.

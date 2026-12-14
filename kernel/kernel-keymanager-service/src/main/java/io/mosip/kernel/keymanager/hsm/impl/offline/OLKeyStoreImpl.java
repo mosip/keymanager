@@ -16,6 +16,8 @@ import io.mosip.kernel.core.keymanager.model.CertificateParameters;
 import io.mosip.kernel.core.keymanager.spi.ECKeyStore;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerConstant;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
+import io.mosip.kernel.keymanager.hsm.spi.AuthorityKeyStore;
+import io.mosip.kernel.keymanagerservice.dto.AuthorityCertificateParameters;
 
 
 /**
@@ -25,7 +27,7 @@ import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
  * @since 1.1.4
  *
  */
-public class OLKeyStoreImpl implements ECKeyStore {
+public class OLKeyStoreImpl implements ECKeyStore, AuthorityKeyStore {
 
 	public OLKeyStoreImpl(Map<String, String> params) throws Exception {
         // Key Generation is not allowed in case of offline keystore.
@@ -172,5 +174,12 @@ public class OLKeyStoreImpl implements ECKeyStore {
 	public void generateAndStoreAsymmetricKey(String alias, String signKeyAlias, CertificateParameters certParams, String ecCurve) {
 		throw new KeystoreProcessingException(KeymanagerErrorCode.OFFLINE_KEYSTORE_ACCESS_ERROR.getErrorCode(),
 						KeymanagerErrorCode.OFFLINE_KEYSTORE_ACCESS_ERROR.getErrorMessage());
+	}
+
+	@Override
+	public void generateAndStoreAuthorityAsymmetricKey(String alias, String signKeyAlias,
+			AuthorityCertificateParameters certParams, String keyType) {
+		throw new KeystoreProcessingException(KeymanagerErrorCode.OFFLINE_KEYSTORE_ACCESS_ERROR.getErrorCode(),
+				KeymanagerErrorCode.OFFLINE_KEYSTORE_ACCESS_ERROR.getErrorMessage());
 	}
 }
