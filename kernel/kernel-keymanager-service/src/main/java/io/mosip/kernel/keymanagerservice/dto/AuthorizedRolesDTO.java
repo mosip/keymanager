@@ -35,4 +35,8 @@ public class AuthorizedRolesDTO {
 
 	private List<String> getcertificatev2;
 
+	private List<String> putrevokeiacakey;
+
+	private List<String> getgetiacacrl;
+
 }

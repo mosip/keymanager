@@ -64,7 +64,24 @@ import io.mosip.kernel.core.logger.spi.Logger;
 import io.mosip.kernel.core.util.CryptoUtil;
 import io.mosip.kernel.cryptomanager.util.CryptomanagerUtils;
 import io.mosip.kernel.keygenerator.bouncycastle.KeyGenerator;
+import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
+import io.mosip.kernel.keymanager.hsm.spi.AuthorityKeyStore;
+import io.mosip.kernel.keymanager.hsm.util.AuthorityCertificateUtility;
 import io.mosip.kernel.keymanager.hsm.util.CertificateUtility;
+import io.mosip.kernel.keymanagerservice.constant.IACAKeyConstants;
+import io.mosip.kernel.keymanagerservice.dto.AuthorityCertificateParameters;
+import io.mosip.kernel.keymanagerservice.dto.IACACrlResponseDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyRequestDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyResponseDto;
+import io.mosip.kernel.keymanagerservice.constant.RevocationReason;
+import io.mosip.kernel.keymanagerservice.entity.CrlStore;
+import io.mosip.kernel.keymanagerservice.entity.KeyRevocation;
+import io.mosip.kernel.keymanager.hsm.util.AuthorityCrlUtility;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.x500.RDN;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.asn1.x500.style.IETFUtils;
 import io.mosip.kernel.keymanagerservice.constant.ECCurves;
 import io.mosip.kernel.keymanagerservice.constant.KeyReferenceIdConsts;
 import io.mosip.kernel.keymanagerservice.constant.KeymanagerConstant;
@@ -140,6 +157,42 @@ public class KeymanagerServiceImpl implements KeymanagerService {
      */
     @Value("${mosip.kernel.keygenerator.ecc-curve-name:SECP256R1}")
     private String eccCurve;
+
+    /** IACA root country (ISO 18013-5), falls back to the global default country. */
+    @Value("${mosip.kernel.keymanager.iaca.root.country:}")
+    private String iacaRootCountry;
+
+    /** IACA root state or province, optional; omitted from the subject when blank. */
+    @Value("${mosip.kernel.keymanager.iaca.root.state-or-province:}")
+    private String iacaRootState;
+
+    /** Issuer alternative name (rfc822Name) of IACA and DS certificates. */
+    @Value("${mosip.kernel.keymanager.iaca.issuer-alt-name.email:}")
+    private String iacaIssuerAltNameEmail;
+
+    /** Issuer alternative name (URI) of IACA and DS certificates. */
+    @Value("${mosip.kernel.keymanager.iaca.issuer-alt-name.uri:}")
+    private String iacaIssuerAltNameUri;
+
+    /** Default common name of the IACA root, used when the request has none. */
+    @Value("${mosip.kernel.keymanager.iaca.root.common-name:}")
+    private String iacaRootCommonName;
+
+    /** Default common name of the Document Signer certificates, used when the request has none. */
+    @Value("${mosip.kernel.keymanager.iaca.ds.common-name:}")
+    private String iacaDsCommonName;
+
+    /** Validity of an issued IACA CRL in days (ISO 18013-5 allows at most 90). */
+    @Value("${mosip.kernel.keymanager.iaca.crl.validity-days:7}")
+    private int iacaCrlValidityDays;
+
+    /** A stored CRL is reissued when its nextUpdate is closer than this many hours. */
+    @Value("${mosip.kernel.keymanager.iaca.crl.refresh-before-hours:24}")
+    private int iacaCrlRefreshBeforeHours;
+
+    /** CRL distribution point URI of IACA and DS certificates. */
+    @Value("${mosip.kernel.keymanager.iaca.crl-distribution-url:}")
+    private String iacaCrlDistributionUrl;
 
     /**
      * keymanager version and supported algorithm Map
@@ -246,6 +299,9 @@ public class KeymanagerServiceImpl implements KeymanagerService {
 
     private ImmutablePair<String, X509Certificate> generateKeyPairInHSM(String alias, String applicationId, String referenceId,
                                                                         LocalDateTime timeStamp, List<KeyAlias> keyAlias) {
+        if (IACAKeyConstants.isAuthorityKey(applicationId, referenceId)) {
+            return createAuthorityKey(alias, applicationId, referenceId, timeStamp, keyAlias, null);
+        }
         LocalDateTime generationDateTime = timeStamp;
         LocalDateTime expiryDateTime = dbHelper.getExpiryPolicy(applicationId, generationDateTime, keyAlias);
         String rootKeyAlias = getRootKeyAlias(applicationId, timeStamp);
@@ -311,6 +367,10 @@ public class KeymanagerServiceImpl implements KeymanagerService {
     @SuppressWarnings("unused")
     private CertificateInfo<X509Certificate> getCertificateFromDBStore(String applicationId, LocalDateTime timeStamp,
                                                                        String referenceId, boolean isSignKey) {
+        if (IACAKeyConstants.isAuthorityKey(applicationId, referenceId) && !isAuthorityKeyInDBStore(referenceId)) {
+            // Authority (IACA/DS) keys live in the HSM keystore, except Ed25519 DS keys when the HSM has no Ed25519 support.
+            return getCertificateFromHSM(applicationId, timeStamp, referenceId);
+        }
         LOGGER.info(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, applicationId,
                 KeymanagerConstant.GETPUBLICKEYDB);
         LOGGER.info(KeymanagerConstant.SESSIONID, KeymanagerConstant.TIMESTAMP, timeStamp.toString(),
@@ -702,6 +762,9 @@ public class KeymanagerServiceImpl implements KeymanagerService {
     private KeyPairGenerateResponseDto generateAndBuildResponse(String responseObjectType, String appId, String refId,
                                                                 LocalDateTime timestamp, Map<String, List<KeyAlias>> keyAliasMap, KeyPairGenerateRequestDto request) {
 
+        if (IACAKeyConstants.isAuthorityKey(appId, refId)) {
+            return generateAuthorityAndBuildResponse(responseObjectType, appId, refId, timestamp, keyAliasMap, request);
+        }
         String alias = UUID.randomUUID().toString();
         LocalDateTime generationDateTime = timestamp;
         LocalDateTime expiryDateTime = dbHelper.getExpiryPolicy(appId, generationDateTime, keyAliasMap.get(KeymanagerConstant.KEYALIAS));
@@ -728,6 +791,442 @@ public class KeymanagerServiceImpl implements KeymanagerService {
 		}
 		return buildResponseObject(responseObjectType, appId, refId, timestamp, certificateInfo.getAlias(), generationDateTime,
                 expiryDateTime, request, certificateInfo.getCertificate());
+    }
+
+    @Override
+    public KeyPairGenerateResponseDto generateIACAKey(String responseObjectType, KeyPairGenerateRequestDto request) {
+        String appId = request.getApplicationId() == null ? KeymanagerConstant.EMPTY
+                : KeymanagerUtil.getTrimmedValue(request.getApplicationId());
+        String refId = request.getReferenceId() == null ? KeymanagerConstant.EMPTY
+                : KeymanagerUtil.getTrimmedValue(request.getReferenceId());
+        boolean forceFlag = request.getForce() != null && request.getForce();
+
+        if (!IACAKeyConstants.isAuthorityKey(appId, refId)) {
+            LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, appId,
+                    "Application Id and Reference Id is not allowed for IACA key generation.");
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.REFERENCE_ID_NOT_SUPPORTED.getErrorCode(),
+                    KeymanagerErrorConstant.REFERENCE_ID_NOT_SUPPORTED.getErrorMessage());
+        }
+        if (!keymanagerUtil.isValidResponseType(responseObjectType)) {
+            LOGGER.error(KeymanagerConstant.SESSIONID, "Response Object Type", null,
+                    "Invalid Response Object type provided for the IACA key generation request.");
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.INVALID_REQUEST.getErrorCode(),
+                    KeymanagerErrorConstant.INVALID_REQUEST.getErrorMessage());
+        }
+        request.setApplicationId(appId);
+        request.setReferenceId(refId);
+
+        LocalDateTime timestamp = DateUtils2.getUTCCurrentDateTime();
+        Map<String, List<KeyAlias>> keyAliasMap = dbHelper.getKeyAliases(appId, refId, timestamp);
+        List<KeyAlias> currentKeyAlias = keyAliasMap.get(KeymanagerConstant.CURRENTKEYALIAS);
+        if (forceFlag) {
+            LocalDateTime expireTime = timestamp.minusMinutes(1L);
+            currentKeyAlias.forEach(alias -> dbHelper.storeKeyInAlias(appId, alias.getKeyGenerationTime(), refId,
+                    alias.getAlias(), expireTime, alias.getCertThumbprint(), alias.getUniqueIdentifier()));
+            return generateAuthorityAndBuildResponse(responseObjectType, appId, refId, timestamp, keyAliasMap, request);
+        }
+        if (currentKeyAlias.size() > 1) {
+            throw new NoUniqueAliasException(KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorCode(),
+                    KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorMessage());
+        } else if (currentKeyAlias.isEmpty()) {
+            return generateAuthorityAndBuildResponse(responseObjectType, appId, refId, timestamp, keyAliasMap, request);
+        }
+        KeyAlias existing = currentKeyAlias.get(0);
+        return buildResponseObject(responseObjectType, appId, refId, timestamp, existing.getAlias(),
+                existing.getKeyGenerationTime(), existing.getKeyExpiryTime(), request, null);
+    }
+
+    @Override
+    public RevokeIACAKeyResponseDto revokeIACAKey(RevokeIACAKeyRequestDto request) {
+        String appId = request.getApplicationId() == null ? KeymanagerConstant.EMPTY
+                : KeymanagerUtil.getTrimmedValue(request.getApplicationId());
+        String refId = request.getReferenceId() == null ? KeymanagerConstant.EMPTY
+                : KeymanagerUtil.getTrimmedValue(request.getReferenceId());
+        boolean autoGen = request.getAutoGenNewKey() != null && request.getAutoGenNewKey();
+
+        if (!IACAKeyConstants.isAuthorityKey(appId, refId)) {
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.REFERENCE_ID_NOT_SUPPORTED.getErrorCode(),
+                    KeymanagerErrorConstant.REFERENCE_ID_NOT_SUPPORTED.getErrorMessage());
+        }
+        RevocationReason reason;
+        try {
+            reason = RevocationReason.fromName(request.getReasonCode());
+        } catch (IllegalArgumentException e) {
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.INVALID_REQUEST.getErrorCode(),
+                    KeymanagerErrorConstant.INVALID_REQUEST.getErrorMessage() + " Unsupported reasonCode.");
+        }
+
+        LocalDateTime timestamp = DateUtils2.getUTCCurrentDateTime();
+        Map<String, List<KeyAlias>> keyAliasMap = dbHelper.getKeyAliases(appId, refId, timestamp);
+        List<KeyAlias> currentKeyAlias = keyAliasMap.get(KeymanagerConstant.CURRENTKEYALIAS);
+        if (currentKeyAlias.size() != 1) {
+            LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.CURRENTKEYALIAS,
+                    String.valueOf(currentKeyAlias.size()), "Exactly one current key is required to revoke.");
+            throw new NoUniqueAliasException(KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorCode(),
+                    KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorMessage());
+        }
+
+        KeyAlias current = currentKeyAlias.get(0);
+        X509Certificate revokedCert = getAuthorityCertificate(current.getAlias());
+        expireKeyAlias(current, timestamp);
+        recordRevocation(current, revokedCert, reason, timestamp);
+
+        if (IACAKeyConstants.isIACARoot(appId, refId)) {
+            // Document Signer keys that chain to the revoked root are revoked with it.
+            String rootKeyId = AuthorityCrlUtility.getSubjectKeyIdHex(revokedCert);
+            for (String dsRef : IACAKeyConstants.getDocumentSignerReferenceIds()) {
+                Map<String, List<KeyAlias>> dsMap = dbHelper.getKeyAliases(IACAKeyConstants.CERTIFY_ISO_MDL_APP_ID,
+                        dsRef, timestamp);
+                for (KeyAlias ds : dsMap.get(KeymanagerConstant.CURRENTKEYALIAS)) {
+                    X509Certificate dsCert = getAuthorityCertificate(ds.getAlias());
+                    if (rootKeyId.equals(AuthorityCrlUtility.getAuthorityKeyIdHex(dsCert))) {
+                        expireKeyAlias(ds, timestamp);
+                        recordRevocation(ds, dsCert, reason, timestamp);
+                    }
+                }
+            }
+        }
+
+        RevokeIACAKeyResponseDto response = new RevokeIACAKeyResponseDto();
+        response.setStatus(KeymanagerConstant.KEY_REVOKED);
+        response.setRevokedCertificateSerialNumber(revokedCert.getSerialNumber().toString(16).toUpperCase());
+        response.setTimestamp(timestamp);
+        if (autoGen) {
+            KeyPairGenerateRequestDto genRequest = new KeyPairGenerateRequestDto();
+            genRequest.setApplicationId(appId);
+            genRequest.setReferenceId(refId);
+            genRequest.setForce(Boolean.FALSE);
+            Map<String, List<KeyAlias>> freshMap = dbHelper.getKeyAliases(appId, refId, timestamp);
+            response.setCertificate(generateAuthorityAndBuildResponse(KeymanagerConstant.REQUEST_TYPE_CERTIFICATE,
+                    appId, refId, timestamp, freshMap, genRequest).getCertificate());
+        }
+        return response;
+    }
+
+    private void expireKeyAlias(KeyAlias keyAlias, LocalDateTime timestamp) {
+        dbHelper.storeKeyInAlias(keyAlias.getApplicationId(), keyAlias.getKeyGenerationTime(),
+                keyAlias.getReferenceId(), keyAlias.getAlias(), timestamp.minusMinutes(1L),
+                keyAlias.getCertThumbprint(), keyAlias.getUniqueIdentifier());
+    }
+
+    private void recordRevocation(KeyAlias keyAlias, X509Certificate cert, RevocationReason reason,
+            LocalDateTime timestamp) {
+        dbHelper.storeRevokedKey(keyAlias.getAlias(), keyAlias.getApplicationId(), keyAlias.getReferenceId(),
+                cert.getSerialNumber().toString(16).toUpperCase(), keyAlias.getCertThumbprint(),
+                AuthorityCrlUtility.getAuthorityKeyIdHex(cert), timestamp, reason.getCode());
+    }
+
+    /** Certificate of an authority key held in the HSM keystore or, for wrapped Ed25519 keys, in the DB key store. */
+    private X509Certificate getAuthorityCertificate(String alias) {
+        Optional<io.mosip.kernel.keymanagerservice.entity.KeyStore> fromDb = dbHelper.getKeyStoreFromDB(alias);
+        if (fromDb != null && fromDb.isPresent()) {
+            return (X509Certificate) keymanagerUtil.convertToCertificate(fromDb.get().getCertificateData());
+        }
+        return (X509Certificate) keyStore.getCertificate(alias);
+    }
+
+    @Override
+    public IACACrlResponseDto getIACACrl() {
+        if (iacaCrlValidityDays < 1 || iacaCrlValidityDays > 90) {
+            throw invalidIacaConfig("mosip.kernel.keymanager.iaca.crl.validity-days must be between 1 and 90.");
+        }
+        LocalDateTime timestamp = DateUtils2.getUTCCurrentDateTime();
+        Map<String, List<KeyAlias>> rootMap = dbHelper.getKeyAliases(IACAKeyConstants.IACA_ROOT_APP_ID,
+                KeymanagerConstant.EMPTY, timestamp);
+        if (rootMap.get(KeymanagerConstant.KEYALIAS).isEmpty()) {
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.KEY_GENERATION_NOT_DONE.getErrorCode(),
+                    KeymanagerErrorConstant.KEY_GENERATION_NOT_DONE.getErrorMessage());
+        }
+        List<KeyAlias> currentRoot = rootMap.get(KeymanagerConstant.CURRENTKEYALIAS);
+        if (currentRoot.size() != 1) {
+            throw new NoUniqueAliasException(KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorCode(),
+                    KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorMessage());
+        }
+        String rootAlias = currentRoot.get(0).getAlias();
+        X509Certificate rootCert = (X509Certificate) keyStore.getCertificate(rootAlias);
+        String rootKeyId = AuthorityCrlUtility.getSubjectKeyIdHex(rootCert);
+
+        CrlStore latest = dbHelper.getLatestCrl(rootKeyId);
+        LocalDateTime latestRevocation = dbHelper.getLatestRevocationTime(rootKeyId);
+        boolean reusable = latest != null
+                && timestamp.isBefore(latest.getNextUpdate().minusHours(iacaCrlRefreshBeforeHours))
+                && (latestRevocation == null || !latestRevocation.isAfter(latest.getThisUpdate()));
+        IACACrlResponseDto response = new IACACrlResponseDto();
+        if (reusable) {
+            response.setCrl(latest.getCrlData());
+            response.setThisUpdate(latest.getThisUpdate());
+            response.setNextUpdate(latest.getNextUpdate());
+            response.setCrlNumber(latest.getCrlNumber());
+            return response;
+        }
+
+        List<AuthorityCrlUtility.RevokedEntry> entries = new ArrayList<>();
+        for (KeyRevocation revoked : dbHelper.getRevokedKeys(rootKeyId)) {
+            entries.add(new AuthorityCrlUtility.RevokedEntry(new java.math.BigInteger(revoked.getCertSerial(), 16),
+                    java.util.Date.from(revoked.getRevocationTime().toInstant(java.time.ZoneOffset.UTC)),
+                    revoked.getReasonCode()));
+        }
+        long crlNumber = latest == null ? 1L : latest.getCrlNumber() + 1;
+        LocalDateTime nextUpdate = timestamp.plusDays(iacaCrlValidityDays);
+        java.security.cert.X509CRL crl = AuthorityCrlUtility.generateCrl(
+                keyStore.getAsymmetricKey(rootAlias).getPrivateKey(), rootCert, entries,
+                java.util.Date.from(timestamp.toInstant(java.time.ZoneOffset.UTC)),
+                java.util.Date.from(nextUpdate.toInstant(java.time.ZoneOffset.UTC)), crlNumber,
+                keyStore.getKeystoreProviderName());
+        String crlData;
+        try {
+            crlData = CryptoUtil.encodeToURLSafeBase64(crl.getEncoded());
+        } catch (java.security.cert.CRLException e) {
+            throw new KeystoreProcessingException(KeymanagerErrorCode.CERTIFICATE_PROCESSING_ERROR.getErrorCode(),
+                    KeymanagerErrorCode.CERTIFICATE_PROCESSING_ERROR.getErrorMessage() + e.getMessage(), e);
+        }
+        dbHelper.storeCrl(rootAlias, rootKeyId, crlNumber, timestamp, nextUpdate, crlData);
+        response.setCrl(crlData);
+        response.setThisUpdate(timestamp);
+        response.setNextUpdate(nextUpdate);
+        response.setCrlNumber(crlNumber);
+        return response;
+    }
+
+    private KeyPairGenerateResponseDto generateAuthorityAndBuildResponse(String responseObjectType, String appId,
+            String refId, LocalDateTime timestamp, Map<String, List<KeyAlias>> keyAliasMap,
+            KeyPairGenerateRequestDto request) {
+        if (Boolean.TRUE.equals(request == null ? null : request.getForce())
+                && !IACAKeyConstants.isIACARoot(appId, refId)) {
+            // force replaces the current Document Signer key, an indirect revocation recorded for the CRL.
+            keyAliasMap.get(KeymanagerConstant.CURRENTKEYALIAS).forEach(current -> recordRevocation(current,
+                    getAuthorityCertificate(current.getAlias()), RevocationReason.SUPERSEDED, timestamp));
+        }
+        String alias = UUID.randomUUID().toString();
+        ImmutablePair<String, X509Certificate> generated = createAuthorityKey(alias, appId, refId, timestamp,
+                keyAliasMap.get(KeymanagerConstant.KEYALIAS), request);
+        X509Certificate cert = generated.getRight();
+        return buildResponseObject(responseObjectType, appId, refId, timestamp, alias,
+                DateUtils2.parseDateToLocalDateTime(cert.getNotBefore()),
+                DateUtils2.parseDateToLocalDateTime(cert.getNotAfter()), request, cert);
+    }
+
+    /**
+     * Shared generation logic for the IACA root and the Document Signer keys
+     * (ISO/IEC 18013-5). The certificate is built and stored in a single keystore call.
+     *
+     * @param request may be null when invoked from the key rotation paths; the previous
+     *                certificate's subject is reused in that case.
+     * @return pair of (unique identifier, generated certificate)
+     */
+    private ImmutablePair<String, X509Certificate> createAuthorityKey(String alias, String appId, String refId,
+            LocalDateTime timestamp, List<KeyAlias> keyAliases, KeyPairGenerateRequestDto request) {
+        Object[] details = createAuthorityKeyDetails(alias, appId, refId, timestamp, keyAliases, request);
+        return ImmutablePair.of((String) details[2], (X509Certificate) details[1]);
+    }
+
+    /** Ed25519 DS keys are kept wrapped in the DB key store when the HSM has no Ed25519 support. */
+    private boolean isAuthorityKeyInDBStore(String refId) {
+        return KeyReferenceIdConsts.ED25519_SIGN.name().equals(refId) && !ed25519SupportFlag;
+    }
+
+    /**
+     * @return {private key (only for DB stored keys, else null), certificate, unique identifier}
+     */
+    private Object[] createAuthorityKeyDetails(String alias, String appId, String refId,
+            LocalDateTime timestamp, List<KeyAlias> keyAliases, KeyPairGenerateRequestDto request) {
+        String ref = refId == null ? KeymanagerConstant.EMPTY : refId;
+        boolean root = IACAKeyConstants.isIACARoot(appId, ref);
+        boolean dbStored = isAuthorityKeyInDBStore(ref);
+
+        if ((iacaIssuerAltNameEmail == null || iacaIssuerAltNameEmail.trim().isEmpty())
+                && (iacaIssuerAltNameUri == null || iacaIssuerAltNameUri.trim().isEmpty())) {
+            throw invalidIacaConfig("mosip.kernel.keymanager.iaca.issuer-alt-name.email or .uri must be configured.");
+        }
+        if (iacaCrlDistributionUrl == null || iacaCrlDistributionUrl.trim().isEmpty()) {
+            throw invalidIacaConfig("mosip.kernel.keymanager.iaca.crl-distribution-url must be configured.");
+        }
+
+        String keyType = dbStored ? null : getAuthorityKeyType(ref);
+
+        // Resolve the issuer: none for the self-signed root, the current IACA root for a DS.
+        String signKeyAlias = null;
+        X509Certificate issuerCert = null;
+        LocalDateTime issuerExpiry = null;
+        if (!root) {
+            String[] issuerAlias = new String[1];
+            issuerExpiry = resolveIacaIssuer(timestamp, issuerAlias);
+            signKeyAlias = issuerAlias[0];
+            issuerCert = (X509Certificate) keyStore.getCertificate(signKeyAlias);
+        }
+
+        LocalDateTime expiry = dbHelper.getExpiryPolicy(appId, timestamp, keyAliases);
+        if (root) {
+            LocalDateTime cap = timestamp.plusYears(IACAKeyConstants.MAX_ROOT_VALIDITY_YEARS);
+            expiry = expiry.isAfter(cap) ? cap : expiry;
+        } else {
+            LocalDateTime cap = timestamp.plusDays(IACAKeyConstants.MAX_DS_VALIDITY_DAYS);
+            expiry = expiry.isAfter(cap) ? cap : expiry;
+            expiry = expiry.isAfter(issuerExpiry) ? issuerExpiry : expiry;
+        }
+
+        AuthorityCertificateParameters params = buildAuthorityParameters(appId, ref, root, timestamp, expiry,
+                keyAliases, request);
+
+        PrivateKey wrappedPrivateKey = null;
+        X509Certificate cert;
+        if (dbStored) {
+            // Ed25519 DS key generated outside the HSM, wrapped with the application's master key, kept in DB.
+            KeyPair keyPair = keyGenerator.getEd25519KeyPair();
+            wrappedPrivateKey = keyPair.getPrivate();
+            CertificateInfo<X509Certificate> master = getCertificateFromHSM(appId, timestamp, KeymanagerConstant.EMPTY);
+            String encryptedPrivateKey;
+            try {
+                encryptedPrivateKey = CryptoUtil.encodeToURLSafeBase64(
+                        keymanagerUtil.encryptKey(wrappedPrivateKey, master.getCertificate().getPublicKey()));
+            } catch (InvalidDataException | InvalidKeyException | NullDataException | NullKeyException
+                    | NullMethodException e) {
+                throw new CryptoException(KeymanagerErrorConstant.CRYPTO_EXCEPTION.getErrorCode(),
+                        KeymanagerErrorConstant.CRYPTO_EXCEPTION.getErrorMessage() + e.getErrorText());
+            }
+            PrivateKey signPrivateKey = keyStore.getAsymmetricKey(signKeyAlias).getPrivateKey();
+            cert = AuthorityCertificateUtility.generateAuthorityX509Certificate(signPrivateKey, issuerCert,
+                    keyPair.getPublic(), params, keyStore.getKeystoreProviderName());
+            AuthorityCertificateUtility.validateAuthorityCertificate(cert, issuerCert);
+            dbHelper.storeKeyInDBStore(alias, master.getAlias(), keymanagerUtil.getPEMFormatedData(cert),
+                    encryptedPrivateKey);
+        } else {
+            if (!(keyStore instanceof AuthorityKeyStore)) {
+                throw new KeystoreProcessingException(KeymanagerErrorCode.ALGORITHM_NOT_SUPPORTED.getErrorCode(),
+                        KeymanagerErrorCode.ALGORITHM_NOT_SUPPORTED.getErrorMessage()
+                                + " Configured keystore does not support authority (IACA/DS) key generation.");
+            }
+            ((AuthorityKeyStore) keyStore).generateAndStoreAuthorityAsymmetricKey(alias, signKeyAlias, params, keyType);
+            cert = (X509Certificate) keyStore.getCertificate(alias);
+            try {
+                AuthorityCertificateUtility.validateAuthorityCertificate(cert, issuerCert);
+            } catch (RuntimeException e) {
+                keyStore.deleteKey(alias);
+                throw e;
+            }
+        }
+
+        String certThumbprint = cryptomanagerUtil.getCertificateThumbprintInHex(cert);
+        String uniqueValue = appId + KeymanagerConstant.UNDER_SCORE + ref + KeymanagerConstant.UNDER_SCORE
+                + timestamp.format(KeymanagerConstant.DATE_FORMATTER);
+        String uniqueIdentifier = keymanagerUtil.getUniqueIdentifier(uniqueValue);
+        dbHelper.storeKeyInAlias(appId, timestamp, ref, alias, expiry, certThumbprint, uniqueIdentifier);
+        return new Object[] { wrappedPrivateKey, cert, uniqueIdentifier };
+    }
+
+    private KeymanagerServiceException invalidIacaConfig(String detail) {
+        LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.EMPTY, KeymanagerConstant.EMPTY, detail);
+        return new KeymanagerServiceException(KeymanagerErrorConstant.INVALID_REQUEST.getErrorCode(),
+                KeymanagerErrorConstant.INVALID_REQUEST.getErrorMessage() + " " + detail);
+    }
+
+    private String getAuthorityKeyType(String ref) {
+        if (KeyReferenceIdConsts.RSA_2048_SIGN.name().equals(ref)) {
+            return KeymanagerConstant.RSA;
+        }
+        if (!ref.isEmpty()) {
+            return ecRefIdsAlgoNamesMap.get(ref).toLowerCase();
+        }
+        String curve = eccCurve == null ? KeymanagerConstant.EMPTY : eccCurve.trim();
+        if (curve.isEmpty() || curve.equalsIgnoreCase(ECCurves.ED25519.name())
+                || java.util.stream.Stream.of(ECCurves.values()).noneMatch(c -> c.name().equalsIgnoreCase(curve))) {
+            throw invalidIacaConfig("mosip.kernel.keygenerator.ecc-curve-name must be an NIST/SECG EC curve "
+                    + "(SECP256R1 or SECP256K1) for IACA keys.");
+        }
+        return curve;
+    }
+
+    /**
+     * Finds the current IACA root key; an expired root is regenerated first (same as the ROOT key behaviour).
+     *
+     * @param issuerAlias out parameter, alias of the IACA root key
+     * @return expiry of the IACA root key
+     */
+    private LocalDateTime resolveIacaIssuer(LocalDateTime timestamp, String[] issuerAlias) {
+        Map<String, List<KeyAlias>> rootMap = dbHelper.getKeyAliases(IACAKeyConstants.IACA_ROOT_APP_ID,
+                KeymanagerConstant.EMPTY, timestamp);
+        List<KeyAlias> all = rootMap.get(KeymanagerConstant.KEYALIAS);
+        List<KeyAlias> current = rootMap.get(KeymanagerConstant.CURRENTKEYALIAS);
+        if (all.isEmpty()) {
+            LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.KEYALIAS, IACAKeyConstants.IACA_ROOT_APP_ID,
+                    "IACA root key is not generated yet.");
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.KEY_GENERATION_NOT_DONE.getErrorCode(),
+                    KeymanagerErrorConstant.KEY_GENERATION_NOT_DONE.getErrorMessage());
+        }
+        if (current.size() > 1) {
+            throw new NoUniqueAliasException(KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorCode(),
+                    KeymanagerErrorConstant.NO_UNIQUE_ALIAS.getErrorMessage());
+        }
+        if (current.size() == 1) {
+            issuerAlias[0] = current.get(0).getAlias();
+            return current.get(0).getKeyExpiryTime();
+        }
+        // IACA root expired: regenerate it first, then sign the DS with the new root.
+        String rootAlias = UUID.randomUUID().toString();
+        ImmutablePair<String, X509Certificate> root = createAuthorityKey(rootAlias, IACAKeyConstants.IACA_ROOT_APP_ID,
+                KeymanagerConstant.EMPTY, timestamp, all, null);
+        issuerAlias[0] = rootAlias;
+        return DateUtils2.parseDateToLocalDateTime(root.getRight().getNotAfter());
+    }
+
+    private AuthorityCertificateParameters buildAuthorityParameters(String appId, String ref, boolean root,
+            LocalDateTime notBefore, LocalDateTime notAfter, List<KeyAlias> keyAliases,
+            KeyPairGenerateRequestDto request) {
+        AuthorityCertificateParameters params = new AuthorityCertificateParameters();
+        params.setRole(root ? AuthorityCertificateParameters.Role.IACA_ROOT
+                : AuthorityCertificateParameters.Role.DOCUMENT_SIGNER);
+        params.setNotBefore(notBefore);
+        params.setNotAfter(notAfter);
+        params.setIssuerAltNameEmail(iacaIssuerAltNameEmail);
+        params.setIssuerAltNameUri(iacaIssuerAltNameUri);
+        params.setCrlDistributionUrl(iacaCrlDistributionUrl);
+
+        if (request != null) {
+            CertificateParameters defaults = keymanagerUtil.getCertificateParameters(request, notBefore, notAfter, appId);
+            // Request value wins, then the configured IACA/DS name; the app id suffix is never added.
+            String configuredCn = root ? iacaRootCommonName : iacaDsCommonName;
+            String cn = firstText(request.getCommonName(), configuredCn);
+            if (cn == null) {
+                throw invalidIacaConfig("commonName is required in the request or configure "
+                        + (root ? "mosip.kernel.keymanager.iaca.root.common-name"
+                                : "mosip.kernel.keymanager.iaca.ds.common-name") + ".");
+            }
+            params.setCommonName(cn);
+            params.setOrganization(defaults.getOrganization());
+            params.setLocation(defaults.getLocation());
+            if (root) {
+                params.setCountry(firstText(request.getCountry(), iacaRootCountry, defaults.getCountry()));
+                params.setState(firstText(request.getState(), iacaRootState, null));
+            }
+        } else if (keyAliases != null && !keyAliases.isEmpty()) {
+            // Rotation: keep the previous subject so the issuer name chain stays stable.
+            X500Principal previous = ((X509Certificate) keyStore.getCertificate(keyAliases.get(0).getAlias()))
+                    .getSubjectX500Principal();
+            params.setCommonName(subjectAttribute(previous, BCStyle.CN));
+            params.setOrganization(subjectAttribute(previous, BCStyle.O));
+            params.setLocation(subjectAttribute(previous, BCStyle.L));
+            if (root) {
+                params.setCountry(subjectAttribute(previous, BCStyle.C));
+                params.setState(subjectAttribute(previous, BCStyle.ST));
+            }
+        } else {
+            throw invalidIacaConfig("No previous certificate available to regenerate the key.");
+        }
+        return params;
+    }
+
+    private static String firstText(String... values) {
+        for (String v : values) {
+            if (v != null && !v.trim().isEmpty()) {
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String subjectAttribute(X500Principal principal, ASN1ObjectIdentifier oid) {
+        RDN[] rdns = X500Name.getInstance(principal.getEncoded()).getRDNs(oid);
+        return rdns.length == 0 ? null : IETFUtils.valueToString(rdns[0].getFirst().getValue());
     }
 
     private String getRootKeyAlias(String appId, LocalDateTime timestamp) {
@@ -1304,6 +1803,12 @@ public class KeymanagerServiceImpl implements KeymanagerService {
         LOGGER.info(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, appId,
                 KeymanagerConstant.REQ_REV_KEY + disableAutoGen);
 
+        if (IACAKeyConstants.isAuthorityKey(appId, refId)) {
+            // IACA root / Document Signer keys are revoked with revokeIACAKey so the CRL stays complete.
+            throw new KeymanagerServiceException(KeymanagerErrorConstant.REVOKE_NOT_ALLOWED.getErrorCode(),
+                    KeymanagerErrorConstant.REVOKE_NOT_ALLOWED.getErrorMessage());
+        }
+
         if (!keymanagerUtil.isValidReferenceId(refId) ||
                 !keymanagerUtil.isValidApplicationId(appId)) {
             LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, null,
@@ -1436,6 +1941,9 @@ public class KeymanagerServiceImpl implements KeymanagerService {
     }
 
     public Object[] generateEd25519KeyPairDetails(String appId, String refId, LocalDateTime timeStamp, List<KeyAlias> keyAlias) {
+        if (IACAKeyConstants.isAuthorityKey(appId, refId)) {
+            return createAuthorityKeyDetails(UUID.randomUUID().toString(), appId, refId, timeStamp, keyAlias, null);
+        }
         LOGGER.info(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, appId, KeymanagerConstant.EMPTY,
                 KeymanagerConstant.REFERENCEID, refId, "Generating Ed25519 Key Pair.");
         KeyPair keyPair = keyGenerator.getEd25519KeyPair();

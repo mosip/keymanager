@@ -27,6 +27,8 @@ import io.mosip.kernel.core.keymanager.spi.ECKeyStore;
 import io.mosip.kernel.core.logger.spi.Logger;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerConstant;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
+import io.mosip.kernel.keymanager.hsm.spi.AuthorityKeyStore;
+import io.mosip.kernel.keymanagerservice.dto.AuthorityCertificateParameters;
 import io.mosip.kernel.keymanagerservice.logger.KeymanagerLogger;
 
 
@@ -42,7 +44,7 @@ import io.mosip.kernel.keymanagerservice.logger.KeymanagerLogger;
  */
 @ConfigurationProperties(prefix = "mosip.kernel.keymanager.hsm")
 @Component
-public class KeyStoreImpl implements ECKeyStore, InitializingBean {
+public class KeyStoreImpl implements ECKeyStore, AuthorityKeyStore, InitializingBean {
 
 	private static final Logger LOGGER = KeymanagerLogger.getLogger(KeyStoreImpl.class);
 
@@ -330,4 +332,15 @@ public class KeyStoreImpl implements ECKeyStore, InitializingBean {
 	public void generateAndStoreEDAsymmetricKey(String alias, String signKeyAlias, CertificateParameters certParams) {
 		keyStore.generateAndStoreEDAsymmetricKey(alias, signKeyAlias, certParams);
 	} */
+
+	@Override
+	public void generateAndStoreAuthorityAsymmetricKey(String alias, String signKeyAlias,
+			AuthorityCertificateParameters certParams, String keyType) {
+		if (!(keyStore instanceof AuthorityKeyStore)) {
+			throw new KeystoreProcessingException(KeymanagerErrorCode.ALGORITHM_NOT_SUPPORTED.getErrorCode(),
+					KeymanagerErrorCode.ALGORITHM_NOT_SUPPORTED.getErrorMessage()
+							+ " Configured keystore does not support authority (IACA/DS) key generation.");
+		}
+		((AuthorityKeyStore) keyStore).generateAndStoreAuthorityAsymmetricKey(alias, signKeyAlias, certParams, keyType);
+	}
 }

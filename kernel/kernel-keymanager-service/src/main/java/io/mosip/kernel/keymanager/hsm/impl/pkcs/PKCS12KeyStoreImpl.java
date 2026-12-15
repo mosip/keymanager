@@ -55,7 +55,10 @@ import io.mosip.kernel.core.logger.spi.Logger;
 import io.mosip.kernel.keygenerator.bouncycastle.constant.KeyGeneratorExceptionConstant;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerConstant;
 import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
+import io.mosip.kernel.keymanager.hsm.spi.AuthorityKeyStore;
+import io.mosip.kernel.keymanager.hsm.util.AuthorityCertificateUtility;
 import io.mosip.kernel.keymanager.hsm.util.CertificateUtility;
+import io.mosip.kernel.keymanagerservice.dto.AuthorityCertificateParameters;
 import io.mosip.kernel.keymanagerservice.constant.ECCurves;
 import io.mosip.kernel.keymanagerservice.logger.KeymanagerLogger;
 
@@ -69,7 +72,7 @@ import io.mosip.kernel.keymanagerservice.logger.KeymanagerLogger;
  * @since 1.1.4
  *
  */
-public class PKCS12KeyStoreImpl implements ECKeyStore {
+public class PKCS12KeyStoreImpl implements ECKeyStore, AuthorityKeyStore {
 
 	private static final Logger LOGGER = KeymanagerLogger.getLogger(PKCS12KeyStoreImpl.class);
 
@@ -486,6 +489,22 @@ public class PKCS12KeyStoreImpl implements ECKeyStore {
 		X509Certificate[] chain = new X509Certificate[] {x509Cert};
 		storeCertificate(alias, chain, keyPair.getPrivate());
     }
+
+	@Override
+	public void generateAndStoreAuthorityAsymmetricKey(String alias, String signKeyAlias,
+			AuthorityCertificateParameters certParams, String keyType) {
+		KeyPair keyPair = generateKeyPair(keyType);
+		PrivateKey signPrivateKey = keyPair.getPrivate();
+		X509Certificate signerCert = null;
+		if (Objects.nonNull(signKeyAlias)) {
+			PrivateKeyEntry signKeyEntry = getAsymmetricKey(signKeyAlias);
+			signPrivateKey = signKeyEntry.getPrivateKey();
+			signerCert = (X509Certificate) signKeyEntry.getCertificate();
+		}
+		X509Certificate x509Cert = AuthorityCertificateUtility.generateAuthorityX509Certificate(signPrivateKey,
+				signerCert, keyPair.getPublic(), certParams, provider.getName());
+		storeCertificate(alias, new X509Certificate[] { x509Cert }, keyPair.getPrivate());
+	}
 
 	private KeyPair generateKeyPair(String keyType) {
 		List<String> ecCurvesList = Stream.of(ECCurves.values()).filter(value -> !value.name().equals(ECCurves.ED25519.name()))

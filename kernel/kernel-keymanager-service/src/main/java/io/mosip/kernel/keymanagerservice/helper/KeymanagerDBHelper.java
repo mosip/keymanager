@@ -26,7 +26,12 @@ import io.mosip.kernel.core.logger.spi.Logger;
 import io.mosip.kernel.cryptomanager.util.CryptomanagerUtils;
 import io.mosip.kernel.keymanagerservice.constant.KeymanagerConstant;
 import io.mosip.kernel.keymanagerservice.constant.KeymanagerErrorConstant;
+import io.mosip.kernel.keymanagerservice.constant.IACAKeyConstants;
+import io.mosip.kernel.keymanagerservice.entity.CrlStore;
 import io.mosip.kernel.keymanagerservice.entity.KeyAlias;
+import io.mosip.kernel.keymanagerservice.entity.KeyRevocation;
+import io.mosip.kernel.keymanagerservice.repository.CrlStoreRepository;
+import io.mosip.kernel.keymanagerservice.repository.KeyRevocationRepository;
 import io.mosip.kernel.keymanagerservice.entity.KeyPolicy;
 import io.mosip.kernel.keymanagerservice.entity.KeyStore;
 import io.mosip.kernel.keymanagerservice.exception.InvalidApplicationIdException;
@@ -81,6 +86,18 @@ public class KeymanagerDBHelper {
 	 */
 	@Autowired
 	KeyStoreRepository keyStoreRepository;
+
+	/**
+	 * {@link KeyRevocationRepository} instance
+	 */
+	@Autowired
+	KeyRevocationRepository keyRevocationRepository;
+
+	/**
+	 * {@link CrlStoreRepository} instance
+	 */
+	@Autowired
+	CrlStoreRepository crlStoreRepository;
 
 	/**
 	 * Utility to generate Metadata
@@ -180,6 +197,64 @@ public class KeymanagerDBHelper {
         keyAliasRepository.saveAndFlush(keymanagerUtil.setMetaData(keyAlias));
         purgeKeyAliasCache(applicationId, referenceId);
         keymanagerUtil.purgeKeyAliasTrustAnchorsCache();
+    }
+
+    /**
+     * Records a revoked IACA root / Document Signer key.
+     */
+    public void storeRevokedKey(String alias, String applicationId, String referenceId, String certSerial,
+            String certThumbprint, String issuerKeyId, LocalDateTime revocationTime, int reasonCode) {
+        KeyRevocation revoked = new KeyRevocation();
+        revoked.setAlias(alias);
+        revoked.setApplicationId(applicationId);
+        revoked.setReferenceId(referenceId);
+        revoked.setCertSerial(certSerial);
+        revoked.setCertThumbprint(certThumbprint);
+        revoked.setIssuerKeyId(issuerKeyId);
+        revoked.setRevocationTime(revocationTime);
+        revoked.setReasonCode(reasonCode);
+        keyRevocationRepository.saveAndFlush(keymanagerUtil.setMetaData(revoked));
+    }
+
+    /**
+     * @return the revoked keys listed on the CRL of the issuer (IACA root rows are never listed).
+     */
+    public List<KeyRevocation> getRevokedKeys(String issuerKeyId) {
+        return keyRevocationRepository.findByIssuerKeyIdAndApplicationIdNotOrderByRevocationTimeAsc(issuerKeyId,
+                IACAKeyConstants.IACA_ROOT_APP_ID);
+    }
+
+    /**
+     * @return time of the latest revocation listed on the CRL of the issuer, null when there is none.
+     */
+    public LocalDateTime getLatestRevocationTime(String issuerKeyId) {
+        KeyRevocation latest = keyRevocationRepository
+                .findTopByIssuerKeyIdAndApplicationIdNotOrderByRevocationTimeDesc(issuerKeyId,
+                        IACAKeyConstants.IACA_ROOT_APP_ID);
+        return latest == null ? null : latest.getRevocationTime();
+    }
+
+    /**
+     * @return the latest stored CRL of the issuer, null when none exists.
+     */
+    public CrlStore getLatestCrl(String issuerKeyId) {
+        return crlStoreRepository.findTopByIssuerKeyIdOrderByCrlNumberDesc(issuerKeyId);
+    }
+
+    /**
+     * Stores an issued CRL.
+     */
+    public void storeCrl(String issuerAlias, String issuerKeyId, long crlNumber, LocalDateTime thisUpdate,
+            LocalDateTime nextUpdate, String crlData) {
+        CrlStore crl = new CrlStore();
+        crl.setId(java.util.UUID.randomUUID().toString());
+        crl.setIssuerAlias(issuerAlias);
+        crl.setIssuerKeyId(issuerKeyId);
+        crl.setCrlNumber(crlNumber);
+        crl.setThisUpdate(thisUpdate);
+        crl.setNextUpdate(nextUpdate);
+        crl.setCrlData(crlData);
+        crlStoreRepository.saveAndFlush(keymanagerUtil.setMetaData(crl));
     }
 
     /**

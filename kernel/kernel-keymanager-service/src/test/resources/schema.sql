@@ -156,3 +156,38 @@ CREATE TABLE IF NOT EXISTS keymgr.tsp_licensekey_map (
 -- ALTER TABLE keymgr.key_store ALTER COLUMN private_key VARCHAR(2500);
 -- ALTER TABLE keymgr.ca_cert_store ALTER COLUMN cert_data VARCHAR(5000);
 -- ALTER TABLE keymgr.partner_cert_store ALTER COLUMN signed_cert_data VARCHAR(50000);
+CREATE TABLE IF NOT EXISTS keymgr.key_revoc (
+                                  id VARCHAR(36) NOT NULL,
+                                  app_id VARCHAR(36) NOT NULL,
+                                  ref_id VARCHAR(128),
+                                  cert_serial VARCHAR(64) NOT NULL,
+                                  cert_thumbprint VARCHAR(128),
+                                  issuer_key_id VARCHAR(64) NOT NULL,
+                                  revoc_dtimes TIMESTAMP NOT NULL,
+                                  reason_code SMALLINT NOT NULL DEFAULT 0,
+                                  cr_by VARCHAR(256) NOT NULL,
+                                  cr_dtimes TIMESTAMP NOT NULL,
+                                  upd_by VARCHAR(256),
+                                  upd_dtimes TIMESTAMP,
+                                  is_deleted BOOLEAN DEFAULT FALSE,
+                                  del_dtimes TIMESTAMP,
+                                  CONSTRAINT pk_keyrevoc_id PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS keymgr.crl_store (
+                                  id VARCHAR(36) NOT NULL,
+                                  issuer_alias VARCHAR(36) NOT NULL,
+                                  issuer_key_id VARCHAR(64) NOT NULL,
+                                  crl_number BIGINT NOT NULL,
+                                  this_update TIMESTAMP NOT NULL,
+                                  next_update TIMESTAMP NOT NULL,
+                                  crl_data VARCHAR(100000) NOT NULL,
+                                  cr_by VARCHAR(256) NOT NULL,
+                                  cr_dtimes TIMESTAMP NOT NULL,
+                                  upd_by VARCHAR(256),
+                                  upd_dtimes TIMESTAMP,
+                                  is_deleted BOOLEAN DEFAULT FALSE,
+                                  del_dtimes TIMESTAMP,
+                                  CONSTRAINT pk_crlstore_id PRIMARY KEY (id),
+                                  CONSTRAINT uni_crlstore_issuer_num UNIQUE (issuer_key_id, crl_number)
+);

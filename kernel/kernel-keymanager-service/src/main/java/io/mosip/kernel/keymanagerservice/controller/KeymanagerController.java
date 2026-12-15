@@ -27,6 +27,9 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.mosip.kernel.keymanagerservice.dto.AllCertificatesDataResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.CSRGenerateRequestDto;
+import io.mosip.kernel.keymanagerservice.dto.IACACrlResponseDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyRequestDto;
+import io.mosip.kernel.keymanagerservice.dto.RevokeIACAKeyResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.KeyPairGenerateRequestDto;
 import io.mosip.kernel.keymanagerservice.dto.KeyPairGenerateResponseDto;
 import io.mosip.kernel.keymanagerservice.dto.RevokeKeyRequestDto;
@@ -80,6 +83,74 @@ public class KeymanagerController {
 
 		ResponseWrapper<KeyPairGenerateResponseDto> response = new ResponseWrapper<>();
 		response.setResponse(keymanagerService.generateMasterKey(objectType, keyPairGenRequestDto.getRequest()));
+		return response;
+	}
+
+	/**
+	 * Generate the ISO/IEC 18013-5 IACA root key (IACA_ROOT) or a Document Signer key (CERTIFY_ISO_MDL).
+	 *
+	 * @param objectType           response Object Type. Support types are Certificate/CSR. Path Parameter.
+	 * @param keyPairGenRequestDto {@link KeyPairGenerateRequestDto} request
+	 * @return {@link KeyPairGenerateResponseDto} instance
+	 */
+	@Operation(summary = "Generate IACA root or Document Signer key (ISO 18013-5)", description = "Generate the IACA root key or an mDL Document Signer key for the allowed application and reference ids", tags = { "keymanager" })
+	@ApiResponses(value = {
+			@ApiResponse(responseCode = "200", description = "Success or you may find errors in error array in response"),
+			@ApiResponse(responseCode = "401", description = "Unauthorized", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "403", description = "Forbidden", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "404", description = "Not Found", content = @Content(schema = @Schema(hidden = true))) })
+	@PreAuthorize("hasAnyRole(@KeyManagerAuthRoles.getPostgeneratemasterkeyobjecttype())")
+	@ResponseFilter
+	@PostMapping(value = "/generateIACAKey/{objectType}")
+	public ResponseWrapper<KeyPairGenerateResponseDto> generateIACAKey(
+			@ApiParam("Response Type CERTIFICATE/CSR") @PathVariable("objectType") String objectType,
+			@RequestBody @Valid RequestWrapper<KeyPairGenerateRequestDto> keyPairGenRequestDto) {
+
+		ResponseWrapper<KeyPairGenerateResponseDto> response = new ResponseWrapper<>();
+		response.setResponse(keymanagerService.generateIACAKey(objectType, keyPairGenRequestDto.getRequest()));
+		return response;
+	}
+
+	/**
+	 * Revoke the current IACA root or Document Signer key.
+	 *
+	 * @param revokeIACAKeyRequestDto {@link RevokeIACAKeyRequestDto} request
+	 * @return {@link RevokeIACAKeyResponseDto} instance
+	 */
+	@Operation(summary = "Revoke the IACA root or Document Signer key", description = "Revoke the current IACA root or Document Signer key and optionally generate a new one", tags = { "keymanager" })
+	@ApiResponses(value = {
+			@ApiResponse(responseCode = "200", description = "Success or you may find errors in error array in response"),
+			@ApiResponse(responseCode = "401", description = "Unauthorized", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "403", description = "Forbidden", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "404", description = "Not Found", content = @Content(schema = @Schema(hidden = true))) })
+	@PreAuthorize("hasAnyRole(@KeyManagerAuthRoles.getPutrevokeiacakey())")
+	@ResponseFilter
+	@PutMapping(value = "/revokeIACAKey")
+	public ResponseWrapper<RevokeIACAKeyResponseDto> revokeIACAKey(
+			@RequestBody @Valid RequestWrapper<RevokeIACAKeyRequestDto> revokeIACAKeyRequestDto) {
+
+		ResponseWrapper<RevokeIACAKeyResponseDto> response = new ResponseWrapper<>();
+		response.setResponse(keymanagerService.revokeIACAKey(revokeIACAKeyRequestDto.getRequest()));
+		return response;
+	}
+
+	/**
+	 * Get the CRL of the active IACA root key.
+	 *
+	 * @return {@link IACACrlResponseDto} instance
+	 */
+	@Operation(summary = "Get the CRL of the active IACA root key", description = "Returns the CRL signed by the active IACA root key, base64 URL-safe encoded", tags = { "keymanager" })
+	@ApiResponses(value = {
+			@ApiResponse(responseCode = "200", description = "Success or you may find errors in error array in response"),
+			@ApiResponse(responseCode = "401", description = "Unauthorized", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "403", description = "Forbidden", content = @Content(schema = @Schema(hidden = true))),
+			@ApiResponse(responseCode = "404", description = "Not Found", content = @Content(schema = @Schema(hidden = true))) })
+	@ResponseFilter
+	@GetMapping(value = "/getIACACRL")
+	public ResponseWrapper<IACACrlResponseDto> getIACACRL() {
+
+		ResponseWrapper<IACACrlResponseDto> response = new ResponseWrapper<>();
+		response.setResponse(keymanagerService.getIACACrl());
 		return response;
 	}
 
