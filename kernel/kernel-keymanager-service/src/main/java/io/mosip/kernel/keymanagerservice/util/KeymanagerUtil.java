@@ -57,6 +57,7 @@ import io.mosip.kernel.keymanagerservice.constant.ECCurves;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
+import io.mosip.kernel.keymanager.hsm.util.FallbackX509CertificateProvider;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -428,6 +429,7 @@ public class KeymanagerUtil {
 								KeymanagerErrorConstant.CERTIFICATE_PARSING_ERROR.getErrorMessage());				
 			}
 			byte[] certBytes = pemObject.getContent();
+			FallbackX509CertificateProvider.register();
 			CertificateFactory certFactory = CertificateFactory.getInstance(KeymanagerConstant.CERTIFICATE_TYPE);
 			return certFactory.generateCertificate(new ByteArrayInputStream(certBytes));
 		} catch(IOException | CertificateException e) {
@@ -438,12 +440,36 @@ public class KeymanagerUtil {
 
 	public Certificate convertToCertificate(byte[] certDataBytes) {
 		try {
+			FallbackX509CertificateProvider.register();
 			CertificateFactory certFactory = CertificateFactory.getInstance(KeymanagerConstant.CERTIFICATE_TYPE);
 			return certFactory.generateCertificate(new ByteArrayInputStream(certDataBytes));
 		} catch(CertificateException e) {
 			throw new KeymanagerServiceException(KeymanagerErrorConstant.CERTIFICATE_PARSING_ERROR.getErrorCode(),
 					KeymanagerErrorConstant.CERTIFICATE_PARSING_ERROR.getErrorMessage() + e.getMessage());
 		}
+	}
+
+	/**
+	 * Compares two public keys. Keys are equal when their encodings match, or, for EC keys, when they have the
+	 * same point on the same curve. The second rule matters because a certificate may carry the curve as explicit
+	 * parameters while the key held in the HSM uses the named curve OID, so the encodings differ for the same key.
+	 */
+	public boolean isSamePublicKey(java.security.PublicKey first, java.security.PublicKey second) {
+		if (Arrays.equals(first.getEncoded(), second.getEncoded())) {
+			return true;
+		}
+		if (first instanceof java.security.interfaces.ECPublicKey && second instanceof java.security.interfaces.ECPublicKey) {
+			java.security.interfaces.ECPublicKey ec1 = (java.security.interfaces.ECPublicKey) first;
+			java.security.interfaces.ECPublicKey ec2 = (java.security.interfaces.ECPublicKey) second;
+			java.security.spec.ECParameterSpec p1 = ec1.getParams();
+			java.security.spec.ECParameterSpec p2 = ec2.getParams();
+			return ec1.getW().equals(ec2.getW())
+					&& p1.getOrder().equals(p2.getOrder())
+					&& p1.getCofactor() == p2.getCofactor()
+					&& p1.getGenerator().equals(p2.getGenerator())
+					&& p1.getCurve().equals(p2.getCurve());
+		}
+		return false;
 	}
 
 	public String getPEMFormatedData(Object anyObject){
