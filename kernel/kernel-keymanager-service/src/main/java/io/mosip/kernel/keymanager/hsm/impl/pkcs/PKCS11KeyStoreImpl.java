@@ -49,6 +49,7 @@ import io.mosip.kernel.keymanager.hsm.constant.KeymanagerErrorCode;
 import io.mosip.kernel.keymanager.hsm.spi.AuthorityKeyStore;
 import io.mosip.kernel.keymanager.hsm.util.AuthorityCertificateUtility;
 import io.mosip.kernel.keymanager.hsm.util.CertificateUtility;
+import io.mosip.kernel.keymanager.hsm.util.FallbackX509CertificateProvider;
 import io.mosip.kernel.keymanagerservice.dto.AuthorityCertificateParameters;
 import io.mosip.kernel.keymanagerservice.logger.KeymanagerLogger;
 
@@ -148,6 +149,8 @@ public class PKCS11KeyStoreImpl implements ECKeyStore, AuthorityKeyStore {
     }
     
     private void initKeystore() {
+        // SunPKCS11 parses certificates with the default X.509 factory; make it tolerant of explicit EC parameters.
+        FallbackX509CertificateProvider.register();
         initKeyReferenceCache();
 		keystorePwdCharArr = getKeystorePwd();
 		provider = setupProvider(configPath);
