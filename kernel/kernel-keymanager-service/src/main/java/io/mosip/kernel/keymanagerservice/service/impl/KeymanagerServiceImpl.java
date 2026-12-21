@@ -1576,7 +1576,7 @@ public class KeymanagerServiceImpl implements KeymanagerService {
         X509Certificate x509Cert = (X509Certificate) keyDetailsArr[1];
 
         X509Certificate reqX509Cert = (X509Certificate) keymanagerUtil.convertToCertificate(certificateData);
-        if (!Arrays.equals(x509Cert.getPublicKey().getEncoded(), reqX509Cert.getPublicKey().getEncoded())) {
+        if (!keymanagerUtil.isSamePublicKey(x509Cert.getPublicKey(), reqX509Cert.getPublicKey())) {
             LOGGER.error(KeymanagerConstant.SESSIONID, KeymanagerConstant.APPLICATIONID, null,
                     "Certificate Key is not matching with the available key.");
             throw new KeymanagerServiceException(KeymanagerErrorConstant.KEY_NOT_MATCHING.getErrorCode(),
