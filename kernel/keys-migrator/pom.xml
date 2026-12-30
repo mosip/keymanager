@@ -198,8 +198,8 @@
 		</plugins>
 	</build>
 	<scm>
-		<connection>scm:git:git://github.com/mosip/keyanager.git</connection>
-		<developerConnection>scm:git:ssh://github.com:mosip/keymanager.git</developerConnection>
+		<connection>scm:git:https://github.com/mosip/keymanager.git</connection>
+		<developerConnection>scm:git:ssh://git@github.com/mosip/keymanager.git</developerConnection>
 		<url>https://github.com/mosip/keymanager</url>
 		<tag>HEAD</tag>
 	</scm>
