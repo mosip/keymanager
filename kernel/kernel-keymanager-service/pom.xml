@@ -21,8 +21,8 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
 		<!-- maven -->
-		<maven.compiler.source>21</maven.compiler.source>
-		<maven.compiler.target>21</maven.compiler.target>
+		<maven.compiler.source>25</maven.compiler.source>
+		<maven.compiler.target>25</maven.compiler.target>
 		<maven.compiler.version>3.16.0</maven.compiler.version>
 
 		<maven.jar.plugin.version>3.0.2</maven.jar.plugin.version>
@@ -32,7 +32,7 @@
 		<central.publishing.maven.plugin.version>0.11.0</central.publishing.maven.plugin.version>
 
 		<!-- Kernel -->
-		<kernel.core.version>1.4.1-SNAPSHOT</kernel.core.version>
+		<kernel.core.version>1.5.0-SNAPSHOT</kernel.core.version>
 
 		<!-- data -->
 		<h2.version>2.2.220</h2.version>
@@ -46,7 +46,7 @@
 		<de.mkammerer.argon2-jvm-nolibs.version>2.11</de.mkammerer.argon2-jvm-nolibs.version>
 		<net.java.dev.jna.version>5.13.0</net.java.dev.jna.version>
 		<spring.boot.maven.plugin>4.1.1</spring.boot.maven.plugin>
-		<jacoco.maven.plugin.version>0.8.11</jacoco.maven.plugin.version>
+		<jacoco.maven.plugin.version>0.8.14</jacoco.maven.plugin.version>
 		<junit.version>4.13.2</junit.version>
 		<postgresql.version>42.7.3</postgresql.version>
 		<springdoc.openapi.starter.webmvc.ui.version>3.1.1</springdoc.openapi.starter.webmvc.ui.version>
